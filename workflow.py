@@ -1,257 +1,374 @@
-from langgraph.graph import StateGraph , START , END
-from pydantic import BaseModel
-from typing import Dict, List, Optional, Union
-from dotenv import load_dotenv
+"""
+Resume-vs-JD Check Workflow
+============================
+Async LangGraph pipeline: user checks their resume against a job description.
+
+Pipeline
+--------
+START
+  ├── Ingestion          (PDF -> ParsedResume)
+  └── jd_understanding   (JD text -> requirements list)
+        both finish
+  ├── SkillMatching          ─┐
+  ├── strengths_node          │  parallel
+  └── detect_conflicts_node  ─┘
+        all finish
+  └── generate_summary_node
+        -> END
+"""
+
 import os
-from state import State
-from langchain_google_genai import ChatGoogleGenerativeAI
+import time
 import fitz
-from schema import company_details , candidate_details , application_assistent_response
+from pathlib import Path
+from dotenv import load_dotenv
+from typing import Optional, Annotated
+
+from pydantic import BaseModel
+from langchain_google_genai import ChatGoogleGenerativeAI
+from langgraph.graph import StateGraph, START, END
+
+from state import (
+    PipelineState,
+    ParsedResume,
+    Conflict,
+    SkillMatch,
+)
+from prompts import (
+    RESUME_PARSE_PROMPT,
+    JD_STRUCTURING_PROMPT,
+    SKILL_MATCHING_PROMPT,
+    STRENGTHS_PROMPT,
+    CONFLICTS_PROMPT,
+    SUMMARY_PROMPT,
+    SCORING_PROMPT,
+)
+
+# ---------------------------------------------------------------------------
+# Environment & LLMs
+# ---------------------------------------------------------------------------
 
 load_dotenv(".env")
 
-gemini_1 = ChatGoogleGenerativeAI(
-    model="gemini-3.1-flash-lite",
-    google_api_key=os.getenv("GEMINI_API_KEY_1"),
-)
+_KEY1 = os.getenv("GEMINI_API_KEY_1")
+_KEY2 = os.getenv("GEMINI_API_KEY_2")
 
-gemini_2 = ChatGoogleGenerativeAI(
-    model="gemini-3.1-flash-lite",
-    google_api_key=os.getenv("GEMINI_API_KEY_2"),
-)
+llm_1 = ChatGoogleGenerativeAI(model="gemini-3.1-flash-lite", google_api_key=_KEY1)
+llm_2 = ChatGoogleGenerativeAI(model="gemini-3.1-flash-lite", google_api_key=_KEY2)
+
+# ---------------------------------------------------------------------------
+# Utility
+# ---------------------------------------------------------------------------
+
+def log_time(node_name: str):
+    def decorator(func):
+        async def wrapper(state):
+            start = time.time()
+            result = await func(state)
+            print(f"[time] {node_name}: {time.time() - start:.2f}s")
+            return result
+        return wrapper
+    return decorator
 
 
+def _extract_pdf_text(uuid: str) -> str:
+    doc = fitz.open(str(Path("resume") / f"{uuid}.pdf"))
+    return "\n".join(page.get_text("text", sort=True) for page in doc).strip()
 
-def job_analyse(state:State):
-    uuid = state['uuid']
-    resume_path = f"resume/{uuid}.pdf"
-    docs = fitz.open(resume_path)
-    full_text = ""
-    for page in docs:
-        full_text += page.get_text("text", sort=True) + "\n"
-    # Resume text
-    
 
-    # Job description text
-    job_description_path = f"description/{uuid}.txt"
-    with open(job_description_path, "r") as f:
-        text = f.read()
+# ---------------------------------------------------------------------------
+# Output schemas
+# ---------------------------------------------------------------------------
 
-    # Adding role , company_name and required_skills
+class _JdStruct(BaseModel):
+    company_name: str = "Unknown"
+    role: str = "Unknown"
+    jd_req: list[str] = []
 
-    llm_structured = gemini_1.with_structured_output(company_details)
-    JOB_ANALYZER_PROMPT = """
-You are an expert Job Description Analyzer.
+class _SkillMatchList(BaseModel):
+    matching: list[SkillMatch] = []
 
-Your task is to carefully analyze the provided job description and extract accurate, explicit job information.
+class _StrengthsOutput(BaseModel):
+    strengths: list[str] = []
 
-Extract the following information:
+class _ConflictsOutput(BaseModel):
+    conflicts: Annotated[list[Conflict], "Conflicts raised"] = []
 
-1. company_name
-   - Identify the company or organization offering the role.
-   - Use the company name exactly as stated in the job description.
-   - Do not guess or infer a company name if it is not explicitly mentioned.
-   - If the company name is unavailable, return "Unknown".
+class _SummaryOutput(BaseModel):
+    summary: str = ""
 
-2. role
-   - Identify the exact job title or role being offered.
-   - Prefer the official title explicitly mentioned in the job description.
-   - Do not unnecessarily rewrite, shorten, or generalize the role.
-   - If the role is unavailable, return "Unknown".
+class _ScoringOutput(BaseModel):
+    skill_coverage: float = 0.0        # 0-100
+    experience_relevance: float = 0.0  # 0-100
+    conflict_impact: float = 100.0     # 0-100 (starts high, penalised down)
+    strengths_bonus: float = 0.0       # 0-100
+    final_score: float = 0.0           # weighted composite 0-100
+    verdict: str = ""                  # one-sentence plain-English summary
 
-3. required_skills
-   - Extract technical skills, technologies, programming languages, frameworks, libraries, databases, platforms, cloud services, tools, and technical concepts required or expected for the role.
-   - Include skills mentioned as required, expected, preferred, desired, or good-to-have when they are relevant to the candidate's technical capability.
-   - Normalize obvious naming variations to commonly recognized names.
-   - For example:
-     "js" -> "JavaScript"
-     "postgres" -> "PostgreSQL"
-     "k8s" -> "Kubernetes"
-   - Keep distinct technologies as separate skills.
-   - Do not extract responsibilities, personality traits, soft skills, benefits, salary information, location, or generic phrases as skills.
-   - Do not invent skills that are not supported by the job description.
-   - Remove duplicate skills.
-   - Return concise skill names rather than complete sentences.
 
-Analyze only the supplied job description.
+# ---------------------------------------------------------------------------
+# Nodes
+# ---------------------------------------------------------------------------
 
-JOB DESCRIPTION:
-{job_description}
-"""
-    response = llm_structured.invoke(JOB_ANALYZER_PROMPT.format(job_description=text))
-    
+@log_time("Ingestion")
+async def Ingestion(state: PipelineState):
+    uuid       = state["uuid"]
+    raw_resume = state.get("raw_resume") or _extract_pdf_text(uuid)
+    parsed     = await llm_1.with_structured_output(ParsedResume).ainvoke(
+        RESUME_PARSE_PROMPT.format(raw_resume=raw_resume)
+    )
+    return {"raw_resume": raw_resume, "parsed_resume": parsed.model_dump()}
+
+
+@log_time("JD Understanding")
+async def jd_understanding(state: PipelineState):
+    resp = await llm_2.with_structured_output(_JdStruct).ainvoke(
+        JD_STRUCTURING_PROMPT.format(jd_text=state["raw_jd"])
+    )
     return {
-        "role": response.role,
-        "company_name": response.company_name,
-        "required_skills": response.required_skills,
-        "resume_text": full_text ,
-        "job_description_text": text
+        "jd_requirements": resp.jd_req,
+        "company_name": resp.company_name,
+        "role": resp.role,
     }
 
-def profile_match(state:State):
-    llm_structured = gemini_2.with_structured_output(candidate_details)
-    PROMPT = PROFILE_MATCHER_PROMPT = """
-You are an expert technical resume-to-job profile matcher.
 
-Your task is to evaluate how well the candidate's resume matches the technical skill requirements for the given role.
+@log_time("Skill Matching")
+async def SkillMatching(state: PipelineState):
+    resume = state["parsed_resume"]
+    exp_compact = "; ".join(
+        f"{e['title']}@{e['company']} ({e['duration_months']}mo): {e['description'][:80]}"
+        for e in resume["experience"]
+    ) or "none"
 
-You are provided with:
-- The company name
-- The job role
-- A list of required skills extracted from the job description
-- The candidate's complete resume text
+    resp = await llm_1.with_structured_output(_SkillMatchList).ainvoke(
+        SKILL_MATCHING_PROMPT.format(
+            skills                = ", ".join(resume["skills"]) or "none",
+            experience_compact    = exp_compact,
+            total_experience_years= resume["total_experience_years"],
+            domains               = ", ".join(resume["domains"]) or "unspecified",
+            seniority_level       = resume["seniority_level"] or "unspecified",
+            jd_requirements       = "\n".join(f"- {r}" for r in state["jd_requirements"]),
+        )
+    )
+    return {"match_results": [m.model_dump() for m in resp.matching]}
 
-Carefully analyze the complete resume, including the skills section, projects, work experience, internships, certifications, and technical achievements.
 
-For every skill in REQUIRED SKILLS, determine whether the candidate's resume provides sufficient evidence of that skill.
+@log_time("Strengths")
+async def strengths_node(state: PipelineState):
+    resume = state["parsed_resume"]
+    resp = await llm_2.with_structured_output(_StrengthsOutput).ainvoke(
+        STRENGTHS_PROMPT.format(
+            skills                = ", ".join(resume["skills"]) or "none",
+            experience_compact    = "; ".join(
+                f"{e['title']}@{e['company']} ({e['duration_months']}mo): {e['description'][:200]}"
+                for e in resume["experience"]
+            ) or "none",
+            education_compact     = "; ".join(
+                f"{e['degree']} in {e['field_of_study']}, {e['institution']}"
+                for e in resume["education"]
+            ) or "none",
+            certifications_compact= ", ".join(c["name"] for c in resume["certifications"]) or "none",
+            total_experience_years= resume["total_experience_years"],
+            jd_requirements       = "\n".join(f"- {r}" for r in state["jd_requirements"]),
+        )
+    )
+    return {"strengths": resp.strengths}
 
-MATCHED SKILLS RULES:
-- A required skill is matched if it is explicitly mentioned in the resume.
-- A required skill is also matched if the candidate clearly demonstrates practical use of it in a project, internship, or work experience.
-- Recognize standard aliases and equivalent names.
-- Examples:
-  "JS" and "JavaScript" are equivalent.
-  "Postgres" and "PostgreSQL" are equivalent.
-  "K8s" and "Kubernetes" are equivalent.
-  "ML" and "Machine Learning" are equivalent.
-- Return only skills that exist in REQUIRED SKILLS.
-- Preserve the original skill name from REQUIRED SKILLS.
 
-MISSING SKILLS RULES:
-- A required skill is missing if the resume contains no explicit or clearly demonstrated evidence of that skill.
-- Do not assume knowledge of one technology implies knowledge of another.
-- For example:
-  Python does not imply Django.
-  Machine Learning does not imply TensorFlow.
-  Docker does not imply Kubernetes.
-  LangChain does not automatically imply LangGraph.
-- Return only skills that exist in REQUIRED SKILLS.
-- Preserve the original skill name from REQUIRED SKILLS.
+@log_time("Conflict Detection")
+async def detect_conflicts_node(state: PipelineState):
+    resume = state["parsed_resume"]
+    resp = await llm_2.with_structured_output(_ConflictsOutput).ainvoke(
+        CONFLICTS_PROMPT.format(
+            skills                = ", ".join(resume["skills"]) or "none",
+            experience_compact    = "; ".join(
+                f"{e['title']}@{e['company']} ({e['start_date']}-{e['end_date']}, {e['duration_months']}mo)"
+                for e in resume["experience"]
+            ) or "none",
+            total_experience_years= resume["total_experience_years"],
+            seniority_level       = resume["seniority_level"] or "unspecified",
+            jd_requirements       = "\n".join(f"- {r}" for r in state["jd_requirements"]),
+        )
+    )
+    return {"conflicts": [c.model_dump() for c in resp.conflicts]}
 
-IMPORTANT RULES:
-- Every required skill must appear in exactly one category: matched_skills or missing_skills.
-- A skill must never appear in both categories.
-- Do not invent skills, experience, projects, or candidate capabilities.
-- Do not add resume skills that are not present in REQUIRED SKILLS.
-- Evaluate the entire resume, not only the skills section.
-- Be evidence-based and consistent.
 
-COMPANY NAME:
-{company_name}
+@log_time("Summary")
+async def generate_summary_node(state: PipelineState):
+    resume        = state["parsed_resume"]
+    match_results = state.get("match_results") or []
+    strengths     = state.get("strengths") or []
+    conflicts     = state.get("conflicts") or []
 
-JOB ROLE:
-{role}
+    # Simple score: % of required skills matched
+    required = [m for m in match_results if m.get("required")]
+    final_score = round(
+        len([m for m in required if m.get("matched")]) / len(required) * 100
+        if required else 0.0,
+        1
+    )
 
-REQUIRED SKILLS:
-{required_skills}
+    matched_str   = "; ".join(
+        f"{m['skill']} ({'mandatory' if m['required'] else 'optional'})"
+        for m in match_results if m.get("matched")
+    ) or "none"
 
-CANDIDATE RESUME:
-{resume_text}
-"""
-    responce = llm_structured.invoke(PROMPT.format(
-        company_name=state['company_name'],
-        role=state['role'],
-        required_skills=state['required_skills'],
-        resume_text=state['resume_text']
-    ))
-    return {
-        "missing_skills": responce.missing_skills,
-        "matched_skills": responce.matched_skills,
-        "match_score": responce.match_score
+    unmatched_str = "; ".join(
+        f"{m['skill']} ({'mandatory' if m['required'] else 'optional'})"
+        for m in match_results if not m.get("matched")
+    ) or "none"
+
+    resp = await llm_1.with_structured_output(_SummaryOutput).ainvoke(
+        SUMMARY_PROMPT.format(
+            skills                 = ", ".join(resume["skills"]) or "none",
+            experience_compact     = "; ".join(
+                f"{e['title']}@{e['company']} ({e['duration_months']}mo)"
+                for e in resume["experience"]
+            ) or "none",
+            education_compact      = "; ".join(
+                f"{e['degree']} in {e['field_of_study']}, {e['institution']}"
+                for e in resume["education"]
+            ) or "none",
+            total_experience_years = resume["total_experience_years"],
+            seniority_level        = resume["seniority_level"] or "unspecified",
+            final_score            = final_score,
+            jd_requirements        = "\n".join(f"- {r}" for r in state.get("jd_requirements", [])),
+            matched_skills         = matched_str,
+            unmatched_requirements = unmatched_str,
+            strengths              = "; ".join(strengths) or "none",
+            conflicts              = "; ".join(
+                f"{c['field']} ({c.get('severity', 'low')})"
+                for c in conflicts
+            ) or "none",
+        )
+    )
+    summary = resp.summary if resp is not None else ""
+    return {"candidate_summary": summary, "final_score": final_score}
+
+
+@log_time("Scoring")
+async def scoring_node(state: PipelineState):
+    """
+    Semantic scoring node — uses ALL knowledge gathered by previous nodes
+    to produce a holistic 0-100 score across four weighted dimensions:
+      skill_coverage        40 %
+      experience_relevance  30 %
+      conflict_impact       20 %
+      strengths_bonus       10 %
+    """
+    resume        = state["parsed_resume"]
+    match_results = state.get("match_results") or []
+    conflicts     = state.get("conflicts") or []
+    strengths     = state.get("strengths") or []
+
+    # ── Build compact strings for the prompt ─────────────────────────────────
+    skill_match_compact = "\n".join(
+        f"  {m['skill']} | req={m['required']} | matched={m['matched']} | conf={m['confidence']:.2f}"
+        for m in match_results
+    ) or "none"
+
+    conflicts_compact = "\n".join(
+        f"  [{c.get('severity','low').upper()}] {c['field']}: {c['description']}"
+        for c in conflicts
+    ) or "none"
+
+    strengths_compact = "\n".join(
+        f"  - {s}" for s in strengths
+    ) or "none"
+
+    experience_compact = "; ".join(
+        f"{e['title']}@{e['company']} ({e['duration_months']}mo)"
+        for e in resume["experience"]
+    ) or "none"
+
+    resp = await llm_1.with_structured_output(_ScoringOutput).ainvoke(
+        SCORING_PROMPT.format(
+            jd_requirements        = "\n".join(f"- {r}" for r in state.get("jd_requirements", [])),
+            skill_match_compact    = skill_match_compact,
+            total_experience_years = resume["total_experience_years"],
+            seniority_level        = resume["seniority_level"] or "unspecified",
+            domains                = ", ".join(resume["domains"]) or "unspecified",
+            experience_compact     = experience_compact,
+            conflict_count         = len(conflicts),
+            conflicts_compact      = conflicts_compact,
+            strength_count         = len(strengths),
+            strengths_compact      = strengths_compact,
+            candidate_summary      = state.get("candidate_summary") or "not available",
+        )
+    )
+
+    if resp is None:
+        resp = _ScoringOutput()
+
+    # Clamp all dimensions to [0, 100]
+    def clamp(v: float) -> float:
+        return round(max(0.0, min(100.0, v)), 1)
+
+    skill_coverage       = clamp(resp.skill_coverage)
+    experience_relevance = clamp(resp.experience_relevance)
+    conflict_impact      = clamp(resp.conflict_impact)
+    strengths_bonus      = clamp(resp.strengths_bonus)
+
+    # Recompute final score locally from the LLM dimensions so it's always consistent
+    final_score = clamp(
+        skill_coverage       * 0.40 +
+        experience_relevance * 0.30 +
+        conflict_impact      * 0.20 +
+        strengths_bonus      * 0.10
+    )
+
+    score_breakdown = {
+        "final_score":           final_score,
+        "skill_coverage":        skill_coverage,
+        "experience_relevance":  experience_relevance,
+        "conflict_impact":       conflict_impact,
+        "strengths_bonus":       strengths_bonus,
+        "verdict":               resp.verdict or "",
+        "weights": {
+            "skill_coverage":       0.40,
+            "experience_relevance": 0.30,
+            "conflict_impact":      0.20,
+            "strengths_bonus":      0.10,
+        },
     }
 
-def application_assistent(state:State):
-    PROMPT = APPLICATION_ASSISTANT_PROMPT = """
-You are an expert job application assistant and professional recruiter outreach writer.
-
-Your task is to analyze the candidate's job match information and resume, then:
-
-1. Provide a useful application recommendation when needed.
-2. Write a professional, personalized recruiter outreach email.
-
-RECOMMENDATION RULES:
-
-- Analyze the candidate's matched skills, missing skills, match score, job role, and resume.
-- Provide specific and actionable advice that can improve the candidate's application.
-- Highlight relevant projects, internship experience, technical skills, or achievements the candidate should emphasize.
-- If important skills are missing, mention the most relevant gaps and suggest what the candidate should focus on.
-- Do not give generic advice such as "work hard", "prepare well", or "improve your skills".
-- Do not invent experience, skills, projects, achievements, or qualifications.
-- Keep the recommendation concise and directly relevant to the role.
-- If there is no meaningful recommendation to provide, return null.
-
-RECRUITER EMAIL RULES:
-
-- Write the email from the candidate's perspective in first person.
-- Clearly express interest in the provided job role and company.
-- Use the candidate's complete resume to identify the strongest and most relevant experience.
-- Prioritize projects, internships, technical work, and skills that align with the matched skills and job requirements.
-- Mention only information explicitly supported by the candidate's resume.
-- Never claim experience with a missing skill.
-- Do not mention the match score.
-- Do not mention matched_skills or missing_skills as analysis categories.
-- Do not invent a recruiter name.
-- Do not use placeholders such as [Recruiter Name], [Your Name], [Company Name], or [Role].
-- If the candidate's name is clearly present in the resume, use it in the email sign-off.
-- Keep the email concise, professional, natural, and recruiter-friendly.
-- Avoid exaggerated claims and overly formal language.
-- Avoid sounding AI-generated.
-- Write 3 to 4 short paragraphs.
-- Return the email as plain text.
-- Preserve proper email formatting using newline characters between paragraphs.
-- Use a professional greeting such as "Hi," when no recruiter name is available.
-- End with a natural professional sign-off.
-
-COMPANY NAME:
-{company_name}
-
-JOB ROLE:
-{role}
-
-REQUIRED SKILLS:
-{required_skills}
-
-MATCHED SKILLS:
-{matched_skills}
-
-MISSING SKILLS:
-{missing_skills}
-
-MATCH SCORE:
-{match_score}
-
-CANDIDATE RESUME:
-{resume_text}
-"""
-    llm_structured = gemini_1.with_structured_output(application_assistent_response)
-    responce = llm_structured.invoke(PROMPT.format(
-        company_name=state['company_name'],
-        role=state['role'],
-        required_skills=state['required_skills'],
-        matched_skills=state['matched_skills'],
-        missing_skills=state['missing_skills'],
-        match_score=state['match_score'],
-        resume_text=state['resume_text']
-    ))
-
     return {
-        "recommendation": responce.recommendation,
-        "email_suggestion": responce.email_suggestion
+        "final_score":    final_score,
+        "score_breakdown": score_breakdown,
     }
 
-graph = StateGraph(State) 
 
-#Nodes
+# ---------------------------------------------------------------------------
+# Graph
+# ---------------------------------------------------------------------------
 
-graph.add_node("job_analyse", job_analyse)
-graph.add_node("profile_match", profile_match)
-graph.add_node("application_assistent", application_assistent)
+graph = StateGraph(PipelineState)
 
-#Edges
+graph.add_node("Ingestion",             Ingestion)
+graph.add_node("jd_understanding",      jd_understanding)
+graph.add_node("SkillMatching",         SkillMatching)
+graph.add_node("strengths_node",        strengths_node)
+graph.add_node("detect_conflicts_node", detect_conflicts_node)
+graph.add_node("generate_summary_node", generate_summary_node)
+graph.add_node("scoring_node",          scoring_node)
 
-graph.add_edge(START,"job_analyse")
-graph.add_edge("job_analyse", "profile_match")
-graph.add_edge("profile_match", "application_assistent")
-graph.add_edge("application_assistent", END) 
+# Phase 1 — parallel ingestion
+graph.add_edge(START, "Ingestion")
+graph.add_edge(START, "jd_understanding")
+
+# Phase 2 — analysis (waits for both Phase-1 nodes)
+for node in ["SkillMatching", "strengths_node", "detect_conflicts_node"]:
+    graph.add_edge("Ingestion",        node)
+    graph.add_edge("jd_understanding", node)
+
+# Phase 3 — summary (waits for all analysis nodes)
+graph.add_edge("SkillMatching",         "generate_summary_node")
+graph.add_edge("strengths_node",        "generate_summary_node")
+graph.add_edge("detect_conflicts_node", "generate_summary_node")
+
+# Phase 4 — semantic scoring (waits for summary + all analysis)
+graph.add_edge("generate_summary_node", "scoring_node")
+
+graph.add_edge("scoring_node", END)
 
 graph = graph.compile()

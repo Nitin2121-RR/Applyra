@@ -35,6 +35,7 @@ def check_remainder():
             db.refresh(notification)
     finally:
         db.close()
+    
 
 
 def start_scheduler():

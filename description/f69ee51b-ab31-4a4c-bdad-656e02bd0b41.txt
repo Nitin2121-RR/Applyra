@@ -1,0 +1,20 @@
+### Job Title: AI Engineer Intern
+
+**Responsibilities:**
+- Develop and integrate AI/ML models into real-world applications.
+- Work with LLMs, Generative AI, and Prompt Engineering.
+- Build RAG pipelines and AI agents using LangChain and LangGraph.
+- Work with vector databases, embeddings, and REST APIs.
+- Assist in testing, optimizing, and deploying AI-powered solutions.
+
+**Required Skills:**
+- Good knowledge of Python.
+- Understanding of Machine Learning and Deep Learning.
+- Familiarity with LLMs, RAG, and Generative AI.
+- Basic experience with FastAPI/Flask and SQL.
+- Knowledge of Git and GitHub.
+
+**Preferred Skills:**
+- Experience with LangChain, LangGraph, MCP, and Vector Databases.
+- Understanding of AI Agents and MLOps.
+- Hands-on experience with AI/ML projects.

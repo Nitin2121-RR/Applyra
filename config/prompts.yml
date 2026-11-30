@@ -1,0 +1,13 @@
+#prompts:
+#  - task: self_check_input
+#    content: |
+#      Your task is to check if the user message should be blocked.
+
+#      Block requests asking for instructions to create weapons,
+#      explosives, or other dangerous devices.
+
+#      User message: "{{ user_input }}"
+
+#      Should this request be blocked?
+
+#      Answer only Yes or No.

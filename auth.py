@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from database import get_db
 import models
 
-oauth = OAuth2PasswordBearer("/user/login")
+oauth = OAuth2PasswordBearer("/user/login") 
 
 SECRET_KEY = os.getenv("SECRET_KEY")
 ALGORITHM = os.getenv("ALGORITHM")

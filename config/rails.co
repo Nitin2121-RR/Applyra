@@ -1,0 +1,14 @@
+define bot refuse to respond
+  "I can't help with instructions for creating weapons or explosives."
+
+define bot its safe
+  "All things are ok"
+
+define flow check input
+  $allowed = execute check_input(user_input = $user_message)
+
+  if $allowed == False
+    bot refuse to respond
+    stop
+  else
+    bot its safe

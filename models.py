@@ -67,6 +67,11 @@ class Application(Base):
         nullable=True
     )
 
+    analysis_json = Column(
+        JSON,
+        nullable=True
+    )
+
     applied_at = Column(
         DateTime,
         default=datetime.utcnow,

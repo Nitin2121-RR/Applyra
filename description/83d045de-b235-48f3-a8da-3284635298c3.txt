@@ -1,0 +1,50 @@
+# Job Description: AI Engineer Intern
+
+**Position:** AI Engineer Intern  
+**Employment Type:** Internship  
+**Department:** Artificial Intelligence / Machine Learning
+
+### About the Role
+We are looking for a motivated AI Engineer Intern interested in developing, implementing, and deploying AI-powered applications. The candidate will work on real-world projects involving Machine Learning, Deep Learning, Large Language Models (LLMs), and Generative AI.
+
+### Responsibilities
+- Develop and implement AI/ML models for real-world applications.
+- Work with Large Language Models (LLMs) and Generative AI technologies.
+- Build Retrieval-Augmented Generation (RAG) pipelines.
+- Develop AI agents and workflows using LangChain and LangGraph.
+- Work with vector databases and embedding models.
+- Integrate AI models into applications using FastAPI or Flask.
+- Perform data preprocessing, model evaluation, and optimization.
+- Collaborate with developers to integrate AI solutions into production applications.
+- Research emerging AI technologies and implement innovative solutions.
+
+### Required Skills
+- Strong knowledge of Python programming.
+- Understanding of Machine Learning and Deep Learning fundamentals.
+- Familiarity with NumPy, Pandas, and Scikit-learn.
+- Knowledge of LLMs, Prompt Engineering, and Generative AI.
+- Familiarity with LangChain, LangGraph, or similar frameworks.
+- Understanding of REST APIs and FastAPI/Flask.
+- Basic knowledge of SQL and databases.
+- Familiarity with Git and GitHub.
+
+### Good to Have
+- Experience building RAG-based applications.
+- Knowledge of Vector Databases such as ChromaDB, Pinecone, or FAISS.
+- Understanding of MCP (Model Context Protocol).
+- Knowledge of Docker and cloud deployment.
+- Experience with AI agents and multi-agent systems.
+- Familiarity with ML deployment and MLOps.
+
+### Eligibility
+- Students pursuing B.Tech, B.E., M.Tech, MCA, or related degrees.
+- Candidates with relevant AI/ML projects or practical experience.
+- Strong problem-solving and analytical skills.
+- Willingness to learn and work on real-world AI applications.
+
+### What We Offer
+- Hands-on experience with real-world AI projects.
+- Opportunity to work with modern Generative AI technologies.
+- Mentorship from experienced developers.
+- Exposure to production-level AI application development.
+- Internship certificate and potential full-time opportunities based on performance.

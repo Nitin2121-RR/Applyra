@@ -1,0 +1,11 @@
+models:
+  - type: main
+    engine: google_genai
+    model: gemini-2.5-flash
+    parameters:
+      temperature: 0
+
+rails:
+  input:
+    flows:
+      - check input
