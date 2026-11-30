@@ -19,6 +19,10 @@ templates = Jinja2Templates(directory="templates")
 def activate():
     return {"status": "OK"}
 
+@router.head("/health", include_in_schema=False)
+def health_check():
+    return Response(status_code=200)
+
 @router.get("/listing")
 async def index(request : Request):
     return templates.TemplateResponse(
