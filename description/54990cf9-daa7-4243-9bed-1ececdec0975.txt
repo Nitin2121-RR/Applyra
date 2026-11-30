@@ -1,0 +1,23 @@
+### Job Title: Full Stack Developer Intern
+
+**Responsibilities:**
+- Develop and maintain responsive web applications.
+- Build frontend interfaces using React.js, HTML, CSS, and JavaScript.
+- Develop backend APIs using Node.js, Express.js, or FastAPI.
+- Design and manage databases using MongoDB or PostgreSQL.
+- Integrate REST APIs and third-party services.
+- Debug, test, and optimize application performance.
+- Collaborate with team members using Git and GitHub.
+
+**Required Skills:**
+- Good knowledge of HTML, CSS, and JavaScript.
+- Familiarity with React.js and frontend development.
+- Understanding of backend development and REST APIs.
+- Knowledge of MongoDB or PostgreSQL.
+- Familiarity with Git, GitHub, and basic deployment.
+
+**Preferred Skills:**
+- Experience with Next.js, Tailwind CSS, or TypeScript.
+- Knowledge of authentication (JWT) and database design.
+- Basic understanding of Docker and cloud deployment.
+- Hands-on experience building full-stack projects.

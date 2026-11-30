@@ -15,6 +15,10 @@ router = APIRouter()
 
 templates = Jinja2Templates(directory="templates")
 
+@router.get("/health")
+def activate():
+    return {"status": "OK"}
+
 @router.get("/listing")
 async def index(request : Request):
     return templates.TemplateResponse(
@@ -24,7 +28,7 @@ async def index(request : Request):
 
 @router.get(
     "/listing/all",
-    response_model=list[ApplicationListingResponse] 
+    response_model=list[ApplicationListingResponse]
 )
 def get_all_listings(
     db: Session = Depends(get_db),
